@@ -4,7 +4,7 @@ client_id = "d63bb57ad00ed8a805102bb439b85021"
 name = "OrderEase"
 application_url = "https://orderease-app-production-2d7c0f5b.up.railway.app"
 embedded = true
-
+  
 [build]
 automatically_update_urls_on_dev = false
 

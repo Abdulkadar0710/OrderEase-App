@@ -156,6 +156,8 @@ export default function OrderStatusBlock2() {
   const [remainingTime, setRemainingTime] = useState("--:--:--");
   const [createdAtStr, setCreatedAtStr] = useState(null);
   const [isCancelled, setIsCancelled] = useState(false);
+  const [isFulfilled, setIsFulfilled] = useState(false);
+  const [orderDetailsLoaded, setOrderDetailsLoaded] = useState(!orderId);
   const [isPaymentPending, setIsPaymentPending] = useState(false);
 
   // Helper: returns true only when the service is explicitly enabled.
@@ -182,13 +184,23 @@ export default function OrderStatusBlock2() {
       });
   }, [orderId]);
 
-  // Fetch order created timestamp and check cancelled status
+  // Fetch order created timestamp and check cancelled/fulfilled status
   useEffect(() => {
-    if (!orderId) return;
+    if (!orderId) {
+      setOrderDetailsLoaded(true);
+      return;
+    }
+    setOrderDetailsLoaded(false);
     getOrderDetails({ orderId })
       .then((data) => {
         if (data?.order?.cancelledAt) {
           setIsCancelled(true);
+        }
+        const fStatus = data?.order?.displayFulfillmentStatus;
+        if (fStatus && fStatus !== "UNFULFILLED" && fStatus !== "ON_HOLD") {
+          setIsFulfilled(true);
+        } else {
+          setIsFulfilled(false);
         }
         const isPaid =
           data?.order?.displayFinancialStatus === "PAID" &&
@@ -211,7 +223,8 @@ export default function OrderStatusBlock2() {
           setCreatedAtStr(data.order.createdAt);
         }
       })
-      .catch((err) => console.warn("Failed to fetch order created date:", err));
+      .catch((err) => console.warn("Failed to fetch order created date:", err))
+      .finally(() => setOrderDetailsLoaded(true));
   }, [orderId]);
 
   // Timer & expiration calculation
@@ -250,7 +263,7 @@ export default function OrderStatusBlock2() {
   const isLimitReached = editLimit?.isLimitReached === true;
 
   // Render loader until calculations and settings are completed
-  if (serviceSettings === null || isExpired === null) {
+  if (serviceSettings === null || isExpired === null || !orderDetailsLoaded) {
     return (
       <s-box inlineSize="100%" padding="large">
         <s-stack direction="block" alignItems="center" gap="base" inlineSize="100%">
@@ -267,6 +280,10 @@ export default function OrderStatusBlock2() {
       {isCancelled ? (
         <s-banner tone="critical" title="Order Cancelled">
           This order has been cancelled and refunded. No further modifications can be made to this order.
+        </s-banner>
+      ) : isFulfilled ? (
+        <s-banner tone="info" title="Order Fulfilled">
+          This order has already been processed or shipped and can no longer be modified.
         </s-banner>
       ) : isExpired ? (
         <s-banner tone="critical" title="Order Editing Window Expired">
@@ -294,12 +311,12 @@ export default function OrderStatusBlock2() {
 
       {/* ── Standalone Upsell Feature Outside Manage Order ── */}
       {(() => {
-        if (!isCancelled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
+        if (!isCancelled && !isFulfilled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
           return <UpsellSlider orderId={orderId} />;
         }
       })()}
 
-      {(isCancelled || isExpired || isLimitReached) ? (
+      {(isCancelled || isFulfilled || isExpired || isLimitReached) ? (
         isEnabled('download-invoice') && (
           <s-section heading="Order documents">
             <s-stack direction="block" gap="base" inlineSize="100%">

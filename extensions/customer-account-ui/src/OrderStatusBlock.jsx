@@ -187,6 +187,14 @@ function Extension() {
   const orderCancelledAt = shopify?.order?.value?.cancelledAt || order?.cancelledAt;
   const isCancelled = isOrderCancelled || Boolean(orderCancelledAt);
 
+  // Detect whether the order has already been processed/fulfilled/delivered
+  const fulfillmentStatus = order?.displayFulfillmentStatus;
+  const isFulfilled = Boolean(
+    fulfillmentStatus &&
+      fulfillmentStatus !== "UNFULFILLED" &&
+      fulfillmentStatus !== "ON_HOLD",
+  );
+
   // Check if order is fully paid
   const isOrderPaid =
     (order?.displayFinancialStatus === "PAID" ||
@@ -382,6 +390,10 @@ function Extension() {
           <s-banner tone="critical" title="Order Cancelled">
             This order has been cancelled and your refund has been processed. No further modifications can be made to this order.
           </s-banner>
+        ) : isFulfilled ? (
+          <s-banner tone="info" title="Order Fulfilled">
+            This order has already been processed or shipped and can no longer be modified.
+          </s-banner>
         ) : isExpired ? (
           <s-banner tone="critical" title="Order Editing Window Expired">
             The time window configured by the merchant to edit this order has ended.
@@ -406,14 +418,14 @@ function Extension() {
           </s-banner>
         )}
 
-        {/* ── Standalone Upsell Feature Outside Manage Order (hidden if cancelled) ── */}
+        {/* ── Standalone Upsell Feature Outside Manage Order (hidden if cancelled or fulfilled) ── */}
         {(() => {
-          if (!isCancelled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
+          if (!isCancelled && !isFulfilled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
             return <UpsellSlider />;
           }
         })()}
 
-        {(isCancelled || isExpired || isLimitReached) ? (
+        {(isCancelled || isFulfilled || isExpired || isLimitReached) ? (
           isEnabled('download-invoice') && (
             <s-section heading="Order documents">
               <s-stack direction="block" gap="base" inlineSize="100%">
