@@ -103,10 +103,10 @@ export function BulkUpdateUI({ orderId: propOrderId }) {
   const [successInfo, setSuccessInfo] = useState(null);
 
   // Hooks for product search
-  const { results: addResults, loading: searchingAdd } = useProductSearch(
+  const { results: addResults, loading: searchingAdd, error: addSearchError } = useProductSearch(
     addSelectedProduct ? '' : addSearchTerm,
   );
-  const { results: repResults, loading: searchingRep } = useProductSearch(
+  const { results: repResults, loading: searchingRep, error: repSearchError } = useProductSearch(
     repSelectedProduct ? '' : repSearchTerm,
   );
 
@@ -547,6 +547,14 @@ export function BulkUpdateUI({ orderId: propOrderId }) {
                                   </s-stack>
                                 </s-scroll-box>
                               )}
+
+                              {!searchingRep && repSearchTerm.trim().length >= 2 && repSearchError && (
+                                <s-text size="small" tone="critical">{repSearchError}</s-text>
+                              )}
+
+                              {!searchingRep && !repSearchError && repSearchTerm.trim().length >= 2 && repResults.length === 0 && (
+                                <s-text size="small" color="subdued">No product found.</s-text>
+                              )}
                             </s-stack>
                           ) : (
                             /* Product selected -> Choose variant & quantity */
@@ -695,6 +703,14 @@ export function BulkUpdateUI({ orderId: propOrderId }) {
                           })}
                         </s-stack>
                       </s-scroll-box>
+                    )}
+
+                    {!searchingAdd && addSearchTerm.trim().length >= 2 && addSearchError && (
+                      <s-text size="small" tone="critical">{addSearchError}</s-text>
+                    )}
+
+                    {!searchingAdd && !addSearchError && addSearchTerm.trim().length >= 2 && addResults.length === 0 && (
+                      <s-text size="small" color="subdued">No product found.</s-text>
                     )}
                   </s-stack>
                 ) : (

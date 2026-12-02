@@ -16,11 +16,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
   );
 }
 
+const MAX_CSV_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB
+
 interface CsvRow {
   productName?: string;
   sku?: string;
   replaceWithSku?: string;
   quantity: number;
+  rawQuantity?: string;
   actionType?: "ADD" | "UPDATE_QTY" | "REPLACE";
   lineItemId?: string;
   variantId?: string;
@@ -28,6 +31,7 @@ interface CsvRow {
 }
 
 interface RowError {
+  rowNumber?: number;
   productName: string;
   sku: string;
   issue: string;
@@ -49,20 +53,52 @@ function escapeCsv(val: unknown): string {
  * Generates an errors.csv string from an array of RowErrors.
  */
 function generateErrorCsv(errors: RowError[]): string {
-  const lines = ["Product name,sku,issue"];
+  const lines = ["Row,Product name,sku,issue"];
   for (const err of errors) {
     lines.push(
-      `${escapeCsv(err.productName)},${escapeCsv(err.sku)},${escapeCsv(err.issue)}`,
+      `${escapeCsv(err.rowNumber ?? "-")},${escapeCsv(err.productName)},${escapeCsv(err.sku)},${escapeCsv(err.issue)}`,
     );
   }
   return lines.join("\n");
 }
 
+function csvErrorResponse(
+  cors: (res: Response) => Response,
+  errors: RowError[],
+  status: number,
+): Response {
+  return cors(
+    Response.json(
+      {
+        success: false,
+        hasErrors: true,
+        errors,
+        errorCsv: generateErrorCsv(errors),
+      },
+      { status },
+    ),
+  );
+}
+
+interface ParsedCsvResult {
+  rows: CsvRow[];
+  formatError?: string;
+}
+
 /**
- * Robust CSV parser that handles commas inside quotes and various header namings.
+ * Robust CSV parser that validates required column headers and preserves raw quantity strings.
  */
-function parseCsvContent(rawCsv: string): CsvRow[] {
-  if (!rawCsv || typeof rawCsv !== "string") return [];
+function parseCsvContent(rawCsv: string): ParsedCsvResult {
+  if (!rawCsv || typeof rawCsv !== "string") {
+    return { rows: [], formatError: "Empty CSV content." };
+  }
+
+  if (rawCsv.includes("\u0000") || /^(%PDF-|PK\x03\x04)/i.test(rawCsv)) {
+    return {
+      rows: [],
+      formatError: "Unsupported or corrupted file format. Please upload a valid .csv file.",
+    };
+  }
 
   const cleanCsv = rawCsv.replace(/^\uFEFF/, "").trim();
   const lines = cleanCsv
@@ -70,7 +106,9 @@ function parseCsvContent(rawCsv: string): CsvRow[] {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  if (lines.length < 2) return [];
+  if (lines.length === 0) {
+    return { rows: [], formatError: "The uploaded CSV file is empty." };
+  }
 
   // Parse header line
   const parseLine = (line: string): string[] => {
@@ -101,20 +139,26 @@ function parseCsvContent(rawCsv: string): CsvRow[] {
     h.toLowerCase().replace(/[^a-z0-9]/g, ""),
   );
 
-  let replaceSkuIdx = headers.findIndex((h) => h.includes("replace"));
-  let skuIdx = headers.findIndex((h) => h === "sku" || (h.includes("sku") && !h.includes("replace")));
-  let productNameIdx = headers.findIndex(
+  const replaceSkuIdx = headers.findIndex((h) => h.includes("replace"));
+  const skuIdx = headers.findIndex((h) => h === "sku" || (h.includes("sku") && !h.includes("replace")));
+  const productNameIdx = headers.findIndex(
     (h) => (h.includes("product") || h.includes("title") || h.includes("name")) && !h.includes("sku"),
   );
-  let quantityIdx = headers.findIndex(
+  const quantityIdx = headers.findIndex(
     (h) => h.includes("quantity") || h.includes("qty") || h === "count",
   );
 
-  // Fallbacks by standard column positions: Product name, sku, replace with sku, quantity
-  if (skuIdx === -1 && headers.length >= 2) skuIdx = 1;
-  if (productNameIdx === -1) productNameIdx = 0;
-  if (replaceSkuIdx === -1 && headers.length >= 3) replaceSkuIdx = 2;
-  if (quantityIdx === -1 && headers.length >= 4) quantityIdx = 3;
+  if (productNameIdx === -1 || skuIdx === -1 || quantityIdx === -1) {
+    return {
+      rows: [],
+      formatError:
+        "Invalid CSV format: missing required column headers (Product name, sku, replace with sku, quantity).",
+    };
+  }
+
+  if (lines.length < 2) {
+    return { rows: [] };
+  }
 
   const rows: CsvRow[] = [];
 
@@ -122,22 +166,22 @@ function parseCsvContent(rawCsv: string): CsvRow[] {
     const parts = parseLine(lines[i]);
     if (parts.length === 0 || parts.every((p) => p === "")) continue;
 
-    const productName = productNameIdx !== -1 && parts[productNameIdx] ? parts[productNameIdx] : "";
-    const sku = skuIdx !== -1 && parts[skuIdx] ? parts[skuIdx] : "";
-    const replaceWithSku =
-      replaceSkuIdx !== -1 && parts[replaceSkuIdx] ? parts[replaceSkuIdx] : "";
-    const rawQty = quantityIdx !== -1 && parts[quantityIdx] ? parts[quantityIdx] : "1";
-    const quantity = parseInt(rawQty, 10);
+    const productName = parts[productNameIdx] ?? "";
+    const sku = parts[skuIdx] ?? "";
+    const replaceWithSku = replaceSkuIdx !== -1 ? (parts[replaceSkuIdx] ?? "") : "";
+    const rawQuantity = (parts[quantityIdx] ?? "").trim();
+    const quantity = /^\d+$/.test(rawQuantity) ? Number(rawQuantity) : NaN;
 
     rows.push({
       productName,
       sku,
       replaceWithSku,
-      quantity: isNaN(quantity) ? 1 : quantity,
+      quantity,
+      rawQuantity,
     });
   }
 
-  return rows;
+  return { rows };
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -299,36 +343,51 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 
-  // 2. Parse CSV input (either from parsed array rows or raw string)
+  // 2. Parse input (always parse/validate rawCsv directly when provided)
+  const isCsvUpload = typeof rawCsv === "string" && rawCsv.length > 0;
   let parsedRows: CsvRow[] = [];
-  if (Array.isArray(rawRows) && rawRows.length > 0) {
+
+  if (isCsvUpload) {
+    if (Buffer.byteLength(rawCsv, "utf8") > MAX_CSV_SIZE_BYTES) {
+      return csvErrorResponse(
+        cors,
+        [
+          {
+            rowNumber: 1,
+            productName: "-",
+            sku: "-",
+            issue: "CSV file exceeds the maximum allowed size of 1 MB.",
+          },
+        ],
+        413,
+      );
+    }
+
+    const parsed = parseCsvContent(rawCsv);
+    if (parsed.formatError) {
+      return csvErrorResponse(
+        cors,
+        [{ rowNumber: 1, productName: "-", sku: "-", issue: parsed.formatError }],
+        400,
+      );
+    }
+    parsedRows = parsed.rows;
+  } else if (Array.isArray(rawRows) && rawRows.length > 0) {
     parsedRows = rawRows.map((r: any) => ({
       productName: String(r.productName || r["Product name"] || "").trim(),
       sku: String(r.sku || r.SKU || "").trim(),
       replaceWithSku: String(r.replaceWithSku || r["replace with sku"] || r.replace_with_sku || "").trim(),
-      quantity: isNaN(Number(r.quantity)) ? 1 : Number(r.quantity),
+      quantity: isNaN(Number(r.quantity)) ? NaN : Number(r.quantity),
       actionType: r.actionType,
       lineItemId: r.lineItemId,
       variantId: r.variantId,
       newVariantId: r.newVariantId,
     }));
-  } else if (typeof rawCsv === "string" && rawCsv.trim().length > 0) {
-    parsedRows = parseCsvContent(rawCsv);
   }
 
   if (parsedRows.length === 0) {
     const issue = "No update rows found in the CSV. Please ensure the CSV has data.";
-    return cors(
-      Response.json(
-        {
-          success: false,
-          hasErrors: true,
-          errors: [{ productName: "-", sku: "-", issue }],
-          errorCsv: generateErrorCsv([{ productName: "-", sku: "-", issue }]),
-        },
-        { status: 400 },
-      ),
-    );
+    return csvErrorResponse(cors, [{ rowNumber: 1, productName: "-", sku: "-", issue }], 400);
   }
 
   // 3. Index existing active line items by SKU, Line Item ID, and Variant ID
@@ -415,7 +474,9 @@ export async function action({ request }: ActionFunctionArgs) {
 
   // 4. Validate all rows and plan actions
   const rowErrors: RowError[] = [];
+  const seenSkus = new Map<string, number>();
   const plannedActions: Array<{
+    rowNumber: number;
     type: "ADD" | "UPDATE_QTY" | "REPLACE";
     productName: string;
     sku: string;
@@ -428,7 +489,8 @@ export async function action({ request }: ActionFunctionArgs) {
 
   for (let idx = 0; idx < parsedRows.length; idx++) {
     const row = parsedRows[idx];
-    const productName = row.productName || `Row #${idx + 1}`;
+    const rowNumber = isCsvUpload ? idx + 2 : idx + 1;
+    const productName = row.productName || `Row #${rowNumber}`;
     let sku = row.sku ? String(row.sku).trim() : "";
     let replaceWithSku = row.replaceWithSku ? String(row.replaceWithSku).trim() : "";
     const quantity = Number(row.quantity);
@@ -440,6 +502,7 @@ export async function action({ request }: ActionFunctionArgs) {
     // Validate SKU presence for CSV or rows without direct IDs
     if (!sku && !variantId && !lineItemId) {
       rowErrors.push({
+        rowNumber,
         productName,
         sku: "(blank)",
         issue: "SKU is required for each row.",
@@ -447,8 +510,36 @@ export async function action({ request }: ActionFunctionArgs) {
       continue;
     }
 
-    if (isNaN(quantity) || quantity < 0) {
+    // Check duplicate SKUs in CSV uploads
+    if (isCsvUpload && sku) {
+      const skuKey = sku.toLowerCase();
+      const firstRow = seenSkus.get(skuKey);
+      if (firstRow !== undefined) {
+        rowErrors.push({
+          rowNumber,
+          productName,
+          sku,
+          issue: `Duplicate SKU '${sku}' (already listed on Row #${firstRow}).`,
+        });
+        continue;
+      }
+      seenSkus.set(skuKey, rowNumber);
+    }
+
+    if (isCsvUpload) {
+      const rawQty = (row.rawQuantity ?? "").trim();
+      if (!/^\d+$/.test(rawQty) || quantity <= 0) {
+        rowErrors.push({
+          rowNumber,
+          productName,
+          sku: sku || "-",
+          issue: `Invalid quantity '${rawQty || "(blank)"}'. Quantity must be a positive whole number greater than 0.`,
+        });
+        continue;
+      }
+    } else if (isNaN(quantity) || quantity < 0) {
       rowErrors.push({
+        rowNumber,
         productName,
         sku: sku || "-",
         issue: "Quantity must be a valid non-negative number.",
@@ -477,6 +568,7 @@ export async function action({ request }: ActionFunctionArgs) {
       // ── ADD PRODUCT ──
       if (replaceWithSku && !isExplicitAdd) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || "-",
           issue: `Cannot replace product: SKU '${sku}' does not exist in this order.`,
@@ -486,6 +578,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (quantity <= 0) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || "-",
           issue: `Cannot add product with quantity 0.`,
@@ -503,6 +596,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (!variant) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || "-",
           issue: sku ? `SKU '${sku}' not found in store catalog.` : "Product variant not found.",
@@ -516,6 +610,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (typeof variant.inventoryQuantity === "number" && variant.inventoryQuantity < quantity) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || variant.sku || "-",
           issue: `Insufficient stock for '${productName || variant.title}'. Requested: ${quantity}, Available: ${variant.inventoryQuantity}.`,
@@ -524,6 +619,7 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       plannedActions.push({
+        rowNumber,
         type: "ADD",
         productName: productName || variant.product?.title || variant.title,
         sku: sku || variant.sku || "-",
@@ -534,6 +630,7 @@ export async function action({ request }: ActionFunctionArgs) {
       // ── REPLACE WITH ANOTHER PRODUCT / VARIANT ──
       if (!existingItem) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || "-",
           issue: `Cannot replace item: Product does not exist in this order.`,
@@ -543,6 +640,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (quantity <= 0) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || existingItem.sku || "-",
           issue: `Replacement quantity must be greater than 0.`,
@@ -560,6 +658,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (!repVariant) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || existingItem.sku || "-",
           issue: replaceWithSku
@@ -575,6 +674,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       if (typeof repVariant.inventoryQuantity === "number" && repVariant.inventoryQuantity < quantity) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || existingItem.sku || "-",
           issue: `Insufficient stock for replacement '${repVariant.title}'. Requested: ${quantity}, Available: ${repVariant.inventoryQuantity}.`,
@@ -583,6 +683,7 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       plannedActions.push({
+        rowNumber,
         type: "REPLACE",
         productName: productName || existingItem.title,
         sku: sku || existingItem.sku || existingItem.variant?.sku || "-",
@@ -595,6 +696,7 @@ export async function action({ request }: ActionFunctionArgs) {
       // ── UPDATE QUANTITY ──
       if (!existingItem) {
         rowErrors.push({
+          rowNumber,
           productName,
           sku: sku || "-",
           issue: `Item not found in current order to update quantity.`,
@@ -612,6 +714,7 @@ export async function action({ request }: ActionFunctionArgs) {
         const invQty = existingItem.variant?.inventoryQuantity;
         if (typeof invQty === "number" && invQty < needed) {
           rowErrors.push({
+            rowNumber,
             productName,
             sku: sku || existingItem.sku || "-",
             issue: `Cannot increase quantity of SKU '${sku || existingItem.title}' to ${quantity}. Only ${invQty} additional unit(s) available in stock.`,
@@ -621,6 +724,7 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       plannedActions.push({
+        rowNumber,
         type: "UPDATE_QTY",
         productName: productName || existingItem.title,
         sku: sku || existingItem.sku || existingItem.variant?.sku || "-",
@@ -710,6 +814,7 @@ export async function action({ request }: ActionFunctionArgs) {
         const errs = addJson.data?.orderEditAddVariant?.userErrors || [];
         if (errs.length > 0) {
           rowErrors.push({
+            rowNumber: act.rowNumber,
             productName: act.productName,
             sku: act.sku,
             issue: errs[0].message || "Failed to add product variant.",
@@ -738,6 +843,7 @@ export async function action({ request }: ActionFunctionArgs) {
         const errs = setQtyJson.data?.orderEditSetQuantity?.userErrors || [];
         if (errs.length > 0) {
           rowErrors.push({
+            rowNumber: act.rowNumber,
             productName: act.productName,
             sku: act.sku,
             issue: errs[0].message || "Failed to update item quantity.",
@@ -767,6 +873,7 @@ export async function action({ request }: ActionFunctionArgs) {
         const remErrs = removeJson.data?.orderEditSetQuantity?.userErrors || [];
         if (remErrs.length > 0) {
           rowErrors.push({
+            rowNumber: act.rowNumber,
             productName: act.productName,
             sku: act.sku,
             issue: remErrs[0].message || "Failed to remove original item for replacement.",
@@ -789,6 +896,7 @@ export async function action({ request }: ActionFunctionArgs) {
         const repErrs = repAddJson.data?.orderEditAddVariant?.userErrors || [];
         if (repErrs.length > 0) {
           rowErrors.push({
+            rowNumber: act.rowNumber,
             productName: act.productName,
             sku: act.replaceWithSku || act.sku,
             issue: repErrs[0].message || "Failed to add replacement product variant.",

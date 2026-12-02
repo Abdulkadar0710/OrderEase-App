@@ -3,6 +3,8 @@ import { bulkUpdateOrder, getSampleCsvUrl } from '../../utils/api.js';
 import { formatOrderId, getExtensionOrderId, safeNavigate } from '../../utils/shopifyHelpers.js';
 import { BulkUpdateUI } from './BulkUpdateUI.jsx';
 
+const MAX_CSV_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB
+
 /**
  * Escapes CSV text value.
  */
@@ -36,14 +38,17 @@ function shortenIssue(issue) {
     const match = str.match(/Only\s*(\d+)/i);
     return match ? `Only ${match[1]} more in stock` : 'Insufficient stock';
   }
+  if (str.includes('Duplicate SKU')) {
+    return str.replace(/\.$/, '').trim();
+  }
+  if (str.includes('Invalid quantity') || str.includes('valid non-negative number')) {
+    return 'Quantity must be a positive whole number (> 0)';
+  }
   if (str.includes('quantity 0')) {
     return 'Quantity must be > 0';
   }
   if (str.includes('Replacement quantity')) {
     return 'Replacement qty must be > 0';
-  }
-  if (str.includes('valid non-negative number')) {
-    return 'Invalid quantity';
   }
   if (str.includes('SKU is required')) {
     return 'Missing SKU';
@@ -59,17 +64,34 @@ function shortenIssue(issue) {
 }
 
 /**
- * Parses CSV text into array of objects with keys: productName, sku, replaceWithSku, quantity
+ * Parses CSV text, validates headers, and preserves raw quantity values.
  */
 function parseCsv(rawCsv) {
-  if (!rawCsv || typeof rawCsv !== 'string') return [];
+  if (!rawCsv || typeof rawCsv !== 'string') {
+    return { rows: [], formatError: null, isHeaderOnly: false };
+  }
+
+  if (rawCsv.includes('\u0000') || /^(%PDF-|PK\x03\x04)/i.test(rawCsv)) {
+    return {
+      rows: [],
+      formatError: 'Unsupported file format. Please upload a valid .csv file.',
+      isHeaderOnly: false,
+    };
+  }
+
   const cleanCsv = rawCsv.replace(/^\uFEFF/, '').trim();
+  if (!cleanCsv) {
+    return { rows: [], formatError: null, isHeaderOnly: false };
+  }
+
   const lines = cleanCsv
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  if (lines.length < 2) return [];
+  if (lines.length === 0) {
+    return { rows: [], formatError: null, isHeaderOnly: false };
+  }
 
   const parseLine = (line) => {
     const result = [];
@@ -100,58 +122,63 @@ function parseCsv(rawCsv) {
     h.toLowerCase().replace(/[^a-z0-9]/g, ''),
   );
 
-  let replaceSkuIdx = headers.findIndex((h) => h.includes('replace'));
-  let skuIdx = headers.findIndex(
+  const replaceSkuIdx = headers.findIndex((h) => h.includes('replace'));
+  const skuIdx = headers.findIndex(
     (h) => h === 'sku' || (h.includes('sku') && !h.includes('replace')),
   );
-  let productNameIdx = headers.findIndex(
+  const productNameIdx = headers.findIndex(
     (h) =>
       (h.includes('product') || h.includes('title') || h.includes('name')) &&
       !h.includes('sku'),
   );
-  let quantityIdx = headers.findIndex(
+  const quantityIdx = headers.findIndex(
     (h) => h.includes('quantity') || h.includes('qty') || h === 'count',
   );
 
-  // Defaults if column names were missing:
-  // Col 0: Product name, Col 1: SKU, Col 2: Replace with SKU, Col 3: Quantity
-  if (productNameIdx === -1) productNameIdx = 0;
-  if (skuIdx === -1 && headers.length >= 2) skuIdx = 1;
-  if (replaceSkuIdx === -1 && headers.length >= 3) replaceSkuIdx = 2;
-  if (quantityIdx === -1 && headers.length >= 4) quantityIdx = 3;
+  if (productNameIdx === -1 || skuIdx === -1 || quantityIdx === -1) {
+    return {
+      rows: [],
+      formatError:
+        'Invalid CSV format: missing required column headers (Product name, sku, replace with sku, quantity).',
+      isHeaderOnly: false,
+    };
+  }
+
+  if (lines.length < 2) {
+    return { rows: [], formatError: null, isHeaderOnly: true };
+  }
 
   const rows = [];
   for (let i = 1; i < lines.length; i++) {
     const parts = parseLine(lines[i]);
     if (parts.length === 0 || parts.every((p) => p === '')) continue;
 
-    const productName =
-      productNameIdx !== -1 && parts[productNameIdx]
-        ? parts[productNameIdx].replace(/^["']|["']$/g, '').trim()
-        : '';
-    const sku =
-      skuIdx !== -1 && parts[skuIdx]
-        ? parts[skuIdx].replace(/^["']|["']$/g, '').trim()
-        : '';
+    const productName = parts[productNameIdx]
+      ? parts[productNameIdx].replace(/^["']|["']$/g, '').trim()
+      : '';
+    const sku = parts[skuIdx]
+      ? parts[skuIdx].replace(/^["']|["']$/g, '').trim()
+      : '';
     const replaceWithSku =
       replaceSkuIdx !== -1 && parts[replaceSkuIdx]
         ? parts[replaceSkuIdx].replace(/^["']|["']$/g, '').trim()
         : '';
-    const rawQty =
-      quantityIdx !== -1 && parts[quantityIdx]
-        ? parts[quantityIdx].replace(/[^0-9-]/g, '').trim()
-        : '1';
-    const quantity = parseInt(rawQty, 10);
+    const rawQuantity =
+      parts[quantityIdx] !== undefined
+        ? parts[quantityIdx].replace(/^["']|["']$/g, '').trim()
+        : '';
+    const quantity = /^\d+$/.test(rawQuantity) ? Number(rawQuantity) : NaN;
 
     rows.push({
       productName,
       sku,
       replaceWithSku,
-      quantity: isNaN(quantity) ? 1 : quantity,
+      quantity,
+      rawQuantity,
     });
   }
 
-  return rows;
+  return { rows, formatError: null, isHeaderOnly: rows.length === 0 };
 }
 
 export function BulkUpdate({ orderId: propOrderId }) {
@@ -190,20 +217,49 @@ export function BulkUpdate({ orderId: propOrderId }) {
     const file = files?.[0];
     if (!file) return;
 
-    setFileName(file.name || 'uploaded.csv');
+    const lowerName = (file.name || '').toLowerCase();
+    const mimeType = (file.type || '').toLowerCase();
+    const allowedMime =
+      !mimeType ||
+      mimeType === 'text/csv' ||
+      mimeType === 'application/csv' ||
+      mimeType === 'application/vnd.ms-excel';
+
     setGeneralError(null);
     setErrorsList([]);
     setSuccessInfo(null);
     setIsSubmitted(false);
+
+    if (!lowerName.endsWith('.csv') || !allowedMime) {
+      setFileName('');
+      setRawCsv('');
+      setParsedRows([]);
+      setGeneralError('Unsupported file format. Please upload a valid .csv file.');
+      return;
+    }
+
+    if (typeof file.size === 'number' && file.size > MAX_CSV_SIZE_BYTES) {
+      setFileName('');
+      setRawCsv('');
+      setParsedRows([]);
+      setGeneralError('File size exceeds the 1 MB limit. Please upload a smaller CSV file.');
+      return;
+    }
+
+    setFileName(file.name || 'uploaded.csv');
 
     const reader = new FileReader();
     reader.onload = (event) => {
       const text = event.target?.result;
       if (typeof text === 'string') {
         setRawCsv(text);
-        const rows = parseCsv(text);
+        const { rows, formatError, isHeaderOnly } = parseCsv(text);
         setParsedRows(rows);
-        if (rows.length === 0) {
+        if (formatError) {
+          setGeneralError(formatError);
+        } else if (isHeaderOnly) {
+          setGeneralError('The uploaded CSV contains only headers and no product rows.');
+        } else if (rows.length === 0) {
           setGeneralError('No valid rows found in the CSV. Please check the file formatting.');
         }
       }
@@ -223,9 +279,20 @@ export function BulkUpdate({ orderId: propOrderId }) {
     setIsSubmitted(false);
 
     if (text.trim().length > 0) {
-      const rows = parseCsv(text);
+      const byteSize = typeof Blob !== 'undefined' ? new Blob([text]).size : text.length;
+      if (byteSize > MAX_CSV_SIZE_BYTES) {
+        setParsedRows([]);
+        setGeneralError('CSV content exceeds the 1 MB limit. Please reduce the file size.');
+        return;
+      }
+
+      const { rows, formatError, isHeaderOnly } = parseCsv(text);
       setParsedRows(rows);
-      if (rows.length === 0) {
+      if (formatError) {
+        setGeneralError(formatError);
+      } else if (isHeaderOnly) {
+        setGeneralError('The CSV contains only headers and no product rows.');
+      } else if (rows.length === 0) {
         setGeneralError('No valid rows detected. Headers must include: Product name, sku, replace with sku, quantity');
       }
     } else {
@@ -414,7 +481,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
           </s-stack>
 
           <s-drop-zone
-            accept=".csv,text/csv,text/plain"
+            accept=".csv,text/csv"
             label="Drop your .CSV file here or click to browse"
             onChange={handleFileChange}
             onInput={handleFileChange}
@@ -480,7 +547,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
             <s-stack direction="block" gap="small-200">
               {parsedRows.map((r, i) => {
                 const isReplace = Boolean(r.replaceWithSku && r.replaceWithSku.trim().length > 0);
-                const isZero = r.quantity === 0;
+                const isInvalidQty = !/^\d+$/.test(r.rawQuantity || '') || Number(r.rawQuantity) <= 0;
 
                 return (
                   <s-box
@@ -512,8 +579,12 @@ export function BulkUpdate({ orderId: propOrderId }) {
                       </s-stack>
 
                       <s-stack direction="inline" gap="small-200" alignItems="center">
-                        <s-badge tone={isReplace ? 'warning' : isZero ? 'critical' : 'info'}>
-                          {isReplace ? 'Replace' : isZero ? 'Remove' : 'Qty: ' + r.quantity}
+                        <s-badge tone={isInvalidQty ? 'critical' : isReplace ? 'warning' : 'info'}>
+                          {isInvalidQty
+                            ? `Invalid Qty: ${r.rawQuantity || '(blank)'}`
+                            : isReplace
+                            ? 'Replace'
+                            : 'Qty: ' + r.quantity}
                         </s-badge>
                       </s-stack>
                     </s-stack>
@@ -527,7 +598,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
 
       {/* ── Success Banner ── */}
       {successInfo && (
-        <s-banner tone="success" title="Order Updated Successfully!">
+        <s-banner tone="success" title="Bulk update completed successfully">
           <s-stack direction="block" gap="small-200">
             <s-text type="strong">
               A new invoice has been sent to you with the latest updates.
@@ -551,6 +622,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
                 <s-box key={idx} background="surface" padding="small-200" borderRadius="base">
                   <s-stack direction="inline" alignItems="center" gap="small-200">
                     <s-badge tone="critical">Error</s-badge>
+                    {err.rowNumber && <s-badge tone="neutral">Row #{err.rowNumber}</s-badge>}
                     <s-text size="small" type="strong">{err.productName || 'Product'}</s-text>
                     <s-text size="small" color="subdued">({err.sku || 'No SKU'}):</s-text>
                     <s-text size="small" tone="critical">{shortenIssue(err.issue)}</s-text>
