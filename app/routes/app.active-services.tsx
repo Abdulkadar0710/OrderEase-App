@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { useFetcher, useLoaderData } from "react-router";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Link, useFetcher, useLoaderData, useLocation } from "react-router";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
@@ -597,6 +597,21 @@ export const headers: HeadersFunction = (headersArgs) => {
 
 // ─── Component ─────────────────────────────────────────────────────────────
 
+function PricingLink({
+  style,
+  children,
+}: {
+  style?: CSSProperties;
+  children: ReactNode;
+}): JSX.Element {
+  const location = useLocation();
+  return (
+    <Link to={`/app/pricing${location.search}`} style={style}>
+      {children}
+    </Link>
+  );
+}
+
 export default function ActiveServicesPage(): JSX.Element {
   const {
     shop,
@@ -643,8 +658,7 @@ export default function ActiveServicesPage(): JSX.Element {
                 </s-paragraph>
               </div>
             </div>
-            <a
-              href="/app/pricing"
+            <PricingLink
               style={{
                 padding: "8px 16px",
                 borderRadius: "6px",
@@ -657,7 +671,7 @@ export default function ActiveServicesPage(): JSX.Element {
               }}
             >
               {plan.id === "pro" ? "View Pricing Plans" : "Upgrade Plan"}
-            </a>
+            </PricingLink>
           </div>
         </s-box>
       </s-section>
@@ -848,9 +862,9 @@ function MaxEditsSection({
           {isFree && (
             <s-banner tone="info">
               The Free plan includes a fixed <strong>3 Edits Per Order</strong> limit.{" "}
-              <a href="/app/pricing" style={{ color: "#008060", fontWeight: "bold" }}>
+              <PricingLink style={{ color: "#008060", fontWeight: "bold" }}>
                 Upgrade to Starter ($10/mo)
-              </a>{" "}
+              </PricingLink>{" "}
               to unlock custom or unlimited edits.
             </s-banner>
           )}
@@ -1092,9 +1106,9 @@ function TimeLimitSection({
           {isFree && (
             <s-banner tone="info">
               The Free plan includes a fixed <strong>1-Hour edit window</strong>.{" "}
-              <a href="/app/pricing" style={{ color: "#008060", fontWeight: "bold" }}>
+              <PricingLink style={{ color: "#008060", fontWeight: "bold" }}>
                 Upgrade to Starter ($10/mo)
-              </a>{" "}
+              </PricingLink>{" "}
               for preset windows, or Pro ($60/mo) for custom durations.
             </s-banner>
           )}
@@ -1363,8 +1377,7 @@ function ServiceRow({
             >
               🔒 {requiredPlan.name} (${requiredPlan.monthlyPrice}/mo)
             </span>
-            <a
-              href="/app/pricing"
+            <PricingLink
               style={{
                 padding: "6px 12px",
                 borderRadius: "6px",
@@ -1377,7 +1390,7 @@ function ServiceRow({
               }}
             >
               Upgrade
-            </a>
+            </PricingLink>
           </div>
         ) : (
           <s-badge tone={optimisticEnabled ? "success" : "neutral"}>
@@ -1432,8 +1445,7 @@ function GoogleApiKeySection({
                 </s-paragraph>
               </div>
             </div>
-            <a
-              href="/app/pricing"
+            <PricingLink
               style={{
                 padding: "8px 14px",
                 borderRadius: "6px",
@@ -1445,7 +1457,7 @@ function GoogleApiKeySection({
               }}
             >
               Upgrade to Growth
-            </a>
+            </PricingLink>
           </div>
         </s-box>
       </s-section>
@@ -1726,8 +1738,7 @@ function ProductTagsSection({
                 </s-paragraph>
               </div>
             </div>
-            <a
-              href="/app/pricing"
+            <PricingLink
               style={{
                 padding: "8px 14px",
                 borderRadius: "6px",
@@ -1739,7 +1750,7 @@ function ProductTagsSection({
               }}
             >
               Upgrade to Growth
-            </a>
+            </PricingLink>
           </div>
         </s-box>
       </s-section>
