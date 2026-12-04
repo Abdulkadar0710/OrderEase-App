@@ -195,22 +195,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
   const [errorsList, setErrorsList] = useState([]);
   const [successInfo, setSuccessInfo] = useState(null);
 
-  // Sample CSV template content
-  const SAMPLE_CSV = `Product name,sku,replace with sku,quantity\nClassic Cotton T-Shirt,TSHIRT-BLK-M,,2\nDenim Jacket,JKT-BLU-L,JKT-BLU-XL,1\nRunning Shoes,SHOE-WHT-10,,3\nBaseball Cap,CAP-RED-OS,CAP-BLK-OS,1\n`;
-
-  const handleDownloadSample = () => {
-    try {
-      const url = getSampleCsvUrl();
-      const newTab = window.open(url, '_blank');
-      if (!newTab || newTab.closed || typeof newTab.closed === 'undefined') {
-        const encodedUri = encodeURI(`data:text/csv;charset=utf-8,${SAMPLE_CSV}`);
-        window.open(encodedUri, '_blank');
-      }
-    } catch (err) {
-      const encodedUri = encodeURI(`data:text/csv;charset=utf-8,${SAMPLE_CSV}`);
-      window.open(encodedUri, '_blank');
-    }
-  };
+  const sampleCsvUrl = getSampleCsvUrl();
 
   const handleFileChange = (e) => {
     const files = e?.target?.files || e?.currentTarget?.files || e?.detail?.files;
@@ -418,7 +403,7 @@ export function BulkUpdate({ orderId: propOrderId }) {
               </s-text>
             </s-stack>
 
-            <s-button variant="secondary" onClick={handleDownloadSample}>
+            <s-button variant="secondary" href={sampleCsvUrl} target="_blank">
               Download Sample .CSV
             </s-button>
           </s-stack>
