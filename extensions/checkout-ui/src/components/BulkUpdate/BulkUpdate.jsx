@@ -4,7 +4,6 @@ import { formatOrderId, getExtensionOrderId, safeNavigate } from '../../utils/sh
 import { BulkUpdateUI } from './BulkUpdateUI.jsx';
 
 const MAX_CSV_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB
-const SAMPLE_CSV = `Product name,sku,replace with sku,quantity\nClassic Cotton T-Shirt,TSHIRT-BLK-M,,2\nDenim Jacket,JKT-BLU-L,JKT-BLU-XL,1\nRunning Shoes,SHOE-WHT-10,,3\nBaseball Cap,CAP-RED-OS,CAP-BLK-OS,1\n`;
 
 /**
  * Escapes CSV text value.
@@ -195,7 +194,6 @@ export function BulkUpdate({ orderId: propOrderId }) {
   const [generalError, setGeneralError] = useState(null);
   const [errorsList, setErrorsList] = useState([]);
   const [successInfo, setSuccessInfo] = useState(null);
-  const [sampleCopied, setSampleCopied] = useState(false);
 
   const sampleCsvUrl = getSampleCsvUrl();
 
@@ -405,19 +403,9 @@ export function BulkUpdate({ orderId: propOrderId }) {
               </s-text>
             </s-stack>
 
-            <s-stack direction="inline" gap="small-200" alignItems="center">
-              <s-button variant="secondary" href={sampleCsvUrl} target="_blank">
-                Download Sample .CSV
-              </s-button>
-              <s-button variant="secondary" command="--copy" commandFor="sample-csv-clipboard">
-                {sampleCopied ? 'Copied Sample .CSV' : 'Copy Sample .CSV'}
-              </s-button>
-              <s-clipboard-item
-                id="sample-csv-clipboard"
-                text={SAMPLE_CSV}
-                onCopy={() => setSampleCopied(true)}
-              />
-            </s-stack>
+            <s-button variant="secondary" href={sampleCsvUrl} target="_blank">
+              Download Sample .CSV
+            </s-button>
           </s-stack>
 
           <s-text color="subdued">
