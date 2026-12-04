@@ -52,7 +52,7 @@ export async function action({ request }: ActionFunctionArgs) {
   if (!guard.allowed) {
     return cors(
       Response.json(
-        { userErrors: [{ message: guard.message }] },
+        { userErrors: [{ message: guard.message }], reasonCode: guard.reasonCode ?? null },
         { status: guard.status },
       ),
     );

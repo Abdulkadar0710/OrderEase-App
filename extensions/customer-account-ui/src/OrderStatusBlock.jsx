@@ -15,7 +15,7 @@ import { AddOrderNote } from './components/AddOrderNote/AddOrderNote.jsx';
 import { ApplyDiscountCode } from './components/ApplyDiscountCode/ApplyDiscountCode.jsx';
 import { UpsellSlider } from './components/UpsellSlider/UpsellSlider.jsx';
 import { BulkUpdate } from './components/BulkUpdate/BulkUpdate.jsx';
-import { getServiceSettings } from './utils/api.js';
+import { getServiceSettings, getOrderFulfillmentStatusFlags } from './utils/api.js';
 import { OrderEditContext, useOrderEdit } from './context/OrderEditContext.jsx';
 import { useEffect } from "preact/hooks";
 import useOrderSearch from './hooks/useorderSearch.js';
@@ -178,6 +178,8 @@ function Extension() {
   const [editLimit, setEditLimit] = useState(null);
   const [remainingTime, setRemainingTime] = useState("--:--:--");
   const [isOrderCancelled, setIsOrderCancelled] = useState(false);
+  const [isOrderFulfilled, setIsOrderFulfilled] = useState(false);
+  const [isOrderDelivered, setIsOrderDelivered] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [openModalId, setOpenModalId] = useState(null);
   const openModalIdRef = useRef(null);
@@ -188,12 +190,10 @@ function Extension() {
   const isCancelled = isOrderCancelled || Boolean(orderCancelledAt);
 
   // Detect whether the order has already been processed/fulfilled/delivered
-  const fulfillmentStatus = order?.displayFulfillmentStatus;
-  const isFulfilled = Boolean(
-    fulfillmentStatus &&
-      fulfillmentStatus !== "UNFULFILLED" &&
-      fulfillmentStatus !== "ON_HOLD",
-  );
+  const { isDelivered: orderFlagDelivered, isFulfilled: orderFlagFulfilled } =
+    getOrderFulfillmentStatusFlags(order);
+  const isDelivered = Boolean(isOrderDelivered || orderFlagDelivered);
+  const isFulfilled = Boolean(isOrderFulfilled || isDelivered || orderFlagFulfilled);
 
   // Check if order is fully paid
   const isOrderPaid =
@@ -218,7 +218,7 @@ function Extension() {
   const showItemsCategory     = isEnabled('add-product') || isEnabled('edit-quantity') || isEnabled('swap-variant') || isEnabled('bulk-update');
   const showDeliveryCategory  = isEnabled('change-address') || isEnabled('contact-info') || isEnabled('change-shipping-method') || isEnabled('order-note');
   const showPromotionsCategory = isEnabled('apply-discount') || isEnabled('download-invoice');
-  const showCancellationCategory = isEnabled('cancel-order') && !isCancelled;
+  const showCancellationCategory = isEnabled('cancel-order') && !isCancelled && !isFulfilled && !isDelivered;
 
   // Fetch merchant service settings and edit limit
   useEffect(() => {
@@ -360,6 +360,10 @@ function Extension() {
       topPageCountdown,
       isCancelled,
       setIsCancelled: setIsOrderCancelled,
+      isFulfilled,
+      setIsFulfilled: setIsOrderFulfilled,
+      isDelivered,
+      setIsDelivered: setIsOrderDelivered,
       isUpdating,
       setIsUpdating,
       openModalId,
@@ -390,9 +394,13 @@ function Extension() {
           <s-banner tone="critical" title="Order Cancelled">
             This order has been cancelled and your refund has been processed. No further modifications can be made to this order.
           </s-banner>
+        ) : isDelivered ? (
+          <s-banner tone="info" heading="Order Delivered">
+            This order has already been delivered and can no longer be modified or cancelled.
+          </s-banner>
         ) : isFulfilled ? (
           <s-banner tone="info" title="Order Fulfilled">
-            This order has already been processed or shipped and can no longer be modified.
+            This order has already been processed or shipped and can no longer be modified or cancelled.
           </s-banner>
         ) : isExpired ? (
           <s-banner tone="critical" title="Order Editing Window Expired">
@@ -418,14 +426,14 @@ function Extension() {
           </s-banner>
         )}
 
-        {/* ── Standalone Upsell Feature Outside Manage Order (hidden if cancelled or fulfilled) ── */}
+        {/* ── Standalone Upsell Feature Outside Manage Order (hidden if cancelled, fulfilled, or delivered) ── */}
         {(() => {
-          if (!isCancelled && !isFulfilled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
+          if (!isCancelled && !isFulfilled && !isDelivered && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
             return <UpsellSlider />;
           }
         })()}
 
-        {(isCancelled || isFulfilled || isExpired || isLimitReached) ? (
+        {(isCancelled || isFulfilled || isDelivered || isExpired || isLimitReached) ? (
           isEnabled('download-invoice') && (
             <s-section heading="Order documents">
               <s-stack direction="block" gap="base" inlineSize="100%">
@@ -681,7 +689,12 @@ function Extension() {
                       tone="critical"
                     >
                       <s-stack direction="block" gap="large" inlineSize="100%">
-                        <CancelOrder isCancelled={isCancelled} order={order} />
+                        <CancelOrder
+                          isCancelled={isCancelled}
+                          isFulfilled={isFulfilled}
+                          isDelivered={isDelivered}
+                          order={order}
+                        />
                       </s-stack>
                     </ModalSection>
                   );

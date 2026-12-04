@@ -60,6 +60,67 @@ export async function isServiceEnabled(
   return Boolean(row);
 }
 
+export interface GuardedFulfillment {
+  id?: string;
+  status?: string | null;
+  displayStatus?: string | null;
+  deliveredAt?: string | null;
+}
+
+export interface OrderFulfillmentState {
+  isDelivered: boolean;
+  isFulfilled: boolean;
+}
+
+const DELIVERED_FULFILLMENT_DISPLAY_STATUSES = new Set(["DELIVERED"]);
+const INACTIVE_FULFILLMENT_STATUSES = new Set(["CANCELLED", "ERROR", "FAILURE"]);
+const INACTIVE_FULFILLMENT_DISPLAY_STATUSES = new Set(["CANCELED", "FAILURE"]);
+const NON_FULFILLED_ORDER_STATUSES = new Set(["UNFULFILLED", "ON_HOLD"]);
+
+/**
+ * Determines whether an order has been fulfilled or delivered based on both
+ * its aggregated `displayFulfillmentStatus` and its active `fulfillments`.
+ */
+export function getOrderFulfillmentState(order?: {
+  displayFulfillmentStatus?: string | null;
+  fulfillments?: GuardedFulfillment[] | null;
+} | null): OrderFulfillmentState {
+  if (!order) {
+    return { isDelivered: false, isFulfilled: false };
+  }
+
+  const activeFulfillments = (order.fulfillments ?? []).filter((f) => {
+    if (!f) return false;
+    const status = f.status ? String(f.status).toUpperCase() : "";
+    const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : "";
+    if (status && INACTIVE_FULFILLMENT_STATUSES.has(status)) return false;
+    if (displayStatus && INACTIVE_FULFILLMENT_DISPLAY_STATUSES.has(displayStatus)) return false;
+    return true;
+  });
+
+  const isDelivered = activeFulfillments.some((f) => {
+    const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : "";
+    return Boolean(f.deliveredAt) || DELIVERED_FULFILLMENT_DISPLAY_STATUSES.has(displayStatus);
+  });
+
+  const orderStatus = order.displayFulfillmentStatus
+    ? String(order.displayFulfillmentStatus).toUpperCase()
+    : "";
+  const hasFulfilledOrderStatus = Boolean(
+    orderStatus && !NON_FULFILLED_ORDER_STATUSES.has(orderStatus),
+  );
+  const hasActiveFulfillment = activeFulfillments.some((f) => {
+    const status = f.status ? String(f.status).toUpperCase() : "";
+    const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : "";
+    return status === "SUCCESS" || Boolean(displayStatus);
+  });
+
+  return {
+    isDelivered,
+    isFulfilled: isDelivered || hasFulfilledOrderStatus || hasActiveFulfillment,
+  };
+}
+
 export interface GuardedOrder {
   id: string;
   name?: string;
@@ -67,12 +128,18 @@ export interface GuardedOrder {
   cancelledAt: string | null;
   displayFulfillmentStatus: string;
   displayFinancialStatus?: string;
+  fulfillments?: GuardedFulfillment[];
   customer?: { id: string } | null;
 }
 
 export type OrderGuardResult =
   | { allowed: true; order: GuardedOrder }
-  | { allowed: false; status: number; message: string };
+  | {
+      allowed: false;
+      status: number;
+      message: string;
+      reasonCode?: "CANCELLED" | "DELIVERED" | "FULFILLED";
+    };
 
 /**
  * Extracts trailing numeric ID from a Shopify GID or raw ID string.
@@ -145,6 +212,12 @@ const ORDER_GUARD_QUERY = `#graphql
       cancelledAt
       displayFulfillmentStatus
       displayFinancialStatus
+      fulfillments(first: 20) {
+        id
+        status
+        displayStatus
+        deliveredAt
+      }
       customer {
         id
       }
@@ -225,23 +298,30 @@ export async function validateOrderEditable({
       return {
         allowed: false,
         status: 422,
+        reasonCode: "CANCELLED",
         message: "This order has already been cancelled and cannot be modified.",
       };
     }
 
-    // 5. CHECK: Fulfillment status
-    // Only UNFULFILLED or ON_HOLD can be modified/cancelled by customers
-    if (
-      checkFulfillment &&
-      order.displayFulfillmentStatus &&
-      order.displayFulfillmentStatus !== "UNFULFILLED" &&
-      order.displayFulfillmentStatus !== "ON_HOLD"
-    ) {
+    // 5. CHECK: Fulfillment and delivery status
+    // Only UNFULFILLED or ON_HOLD (with no active/delivered fulfillments) can be modified or cancelled
+    const { isDelivered, isFulfilled } = getOrderFulfillmentState(order);
+    if (checkFulfillment && (isDelivered || isFulfilled)) {
+      const isCancelRequest =
+        requiredServiceId === "cancel-order" ||
+        (Array.isArray(requiredServiceId) && requiredServiceId.includes("cancel-order"));
+
       return {
         allowed: false,
         status: 422,
-        message:
-          "This order has already been processed or shipped and can no longer be modified.",
+        reasonCode: isDelivered ? "DELIVERED" : "FULFILLED",
+        message: isDelivered
+          ? isCancelRequest
+            ? "This order has already been delivered and cannot be cancelled."
+            : "This order has already been delivered and can no longer be modified."
+          : isCancelRequest
+            ? "This order has already been fulfilled and cannot be cancelled."
+            : "This order has already been processed or shipped and can no longer be modified.",
       };
     }
 

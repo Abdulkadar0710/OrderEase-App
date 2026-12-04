@@ -14,7 +14,7 @@ import { ApplyDiscountCode } from './components/ApplyDiscountCode/ApplyDiscountC
 import { UpsellSlider } from './components/UpsellSlider/UpsellSlider.jsx';
 import { BulkUpdate } from './components/BulkUpdate/BulkUpdate.jsx';
 import { getExtensionOrderId } from './utils/shopifyHelpers.js';
-import { getServiceSettings, getOrderDetails } from './utils/api.js';
+import { getServiceSettings, getOrderDetails, getOrderFulfillmentStatusFlags } from './utils/api.js';
 
 function ModalSection({ title, subtitle, iconType, tone = "neutral", children }) {
   const [open, setOpen] = useState(false);
@@ -157,6 +157,7 @@ export default function OrderStatusBlock2() {
   const [createdAtStr, setCreatedAtStr] = useState(null);
   const [isCancelled, setIsCancelled] = useState(false);
   const [isFulfilled, setIsFulfilled] = useState(false);
+  const [isDelivered, setIsDelivered] = useState(false);
   const [orderDetailsLoaded, setOrderDetailsLoaded] = useState(!orderId);
   const [isPaymentPending, setIsPaymentPending] = useState(false);
 
@@ -167,7 +168,7 @@ export default function OrderStatusBlock2() {
   const showItemsCategory     = isEnabled('add-product') || isEnabled('edit-quantity') || isEnabled('swap-variant') || isEnabled('bulk-update');
   const showDeliveryCategory  = isEnabled('change-address') || isEnabled('contact-info') || isEnabled('change-shipping-method') || isEnabled('order-note');
   const showPromotionsCategory = isEnabled('apply-discount') || isEnabled('download-invoice');
-  const showCancellationCategory = isEnabled('cancel-order') && !isCancelled;
+  const showCancellationCategory = isEnabled('cancel-order') && !isCancelled && !isFulfilled && !isDelivered;
 
   // Fetch merchant service settings once on mount
   useEffect(() => {
@@ -196,12 +197,9 @@ export default function OrderStatusBlock2() {
         if (data?.order?.cancelledAt) {
           setIsCancelled(true);
         }
-        const fStatus = data?.order?.displayFulfillmentStatus;
-        if (fStatus && fStatus !== "UNFULFILLED" && fStatus !== "ON_HOLD") {
-          setIsFulfilled(true);
-        } else {
-          setIsFulfilled(false);
-        }
+        const { isDelivered: delivered, isFulfilled: fulfilled } = getOrderFulfillmentStatusFlags(data?.order);
+        setIsDelivered(delivered);
+        setIsFulfilled(fulfilled);
         const isPaid =
           data?.order?.displayFinancialStatus === "PAID" &&
           (!data?.order?.totalOutstanding ||
@@ -281,9 +279,13 @@ export default function OrderStatusBlock2() {
         <s-banner tone="critical" title="Order Cancelled">
           This order has been cancelled and refunded. No further modifications can be made to this order.
         </s-banner>
+      ) : isDelivered ? (
+        <s-banner tone="info" heading="Order Delivered">
+          This order has already been delivered and can no longer be modified or cancelled.
+        </s-banner>
       ) : isFulfilled ? (
         <s-banner tone="info" title="Order Fulfilled">
-          This order has already been processed or shipped and can no longer be modified.
+          This order has already been processed or shipped and can no longer be modified or cancelled.
         </s-banner>
       ) : isExpired ? (
         <s-banner tone="critical" title="Order Editing Window Expired">
@@ -311,12 +313,12 @@ export default function OrderStatusBlock2() {
 
       {/* ── Standalone Upsell Feature Outside Manage Order ── */}
       {(() => {
-        if (!isCancelled && !isFulfilled && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
+        if (!isCancelled && !isFulfilled && !isDelivered && !isExpired && !isLimitReached && isEnabled('product-upsell')) {
           return <UpsellSlider orderId={orderId} />;
         }
       })()}
 
-      {(isCancelled || isFulfilled || isExpired || isLimitReached) ? (
+      {(isCancelled || isFulfilled || isDelivered || isExpired || isLimitReached) ? (
         isEnabled('download-invoice') && (
           <s-section heading="Order documents">
             <s-stack direction="block" gap="base" inlineSize="100%">
@@ -525,7 +527,17 @@ export default function OrderStatusBlock2() {
                       tone="critical"
                     >
                       <s-stack direction="block" gap="large" inlineSize="100%">
-                        <CancelOrder orderId={orderId} isCancelled={isCancelled} onCancelled={() => setIsCancelled(true)} />
+                        <CancelOrder
+                          orderId={orderId}
+                          isCancelled={isCancelled}
+                          isFulfilled={isFulfilled}
+                          isDelivered={isDelivered}
+                          onCancelled={() => setIsCancelled(true)}
+                          onFulfilled={({ isDelivered: delivered } = {}) => {
+                            setIsFulfilled(true);
+                            if (delivered) setIsDelivered(true);
+                          }}
+                        />
                       </s-stack>
                     </ModalSection>
                   )}

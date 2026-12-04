@@ -6,16 +6,17 @@ import { getOrderDetails } from '../utils/api';
  * Returns real-time line items with updated currentQuantity and pricing after order edits.
  */
 export function useOrderSearch(orderID) {
-  const [data, setData] = useState({ order: null, lineItems: [] });
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-
   // Default to current extension order context if ID isn't explicitly passed
   const targetOrderId = orderID || shopify.order.value?.id;
+
+  const [data, setData] = useState({ order: null, lineItems: [] });
+  const [loading, setLoading] = useState(Boolean(targetOrderId));
+  const [error, setError] = useState(null);
 
   const fetchOrder = useCallback(async () => {
     if (!targetOrderId) {
       setError("No order ID available.");
+      setLoading(false);
       return;
     }
 

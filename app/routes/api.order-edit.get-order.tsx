@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate, unauthenticated } from "../shopify.server";
 import { releasePaymentPendingHold } from "../utils/fulfillmentHoldHelper.server";
-import { validateOrderEditable } from "../utils/orderGuard.server";
+import { getOrderFulfillmentState, validateOrderEditable } from "../utils/orderGuard.server";
 
 const GET_ORDER_DETAILS_QUERY = `#graphql
   query GetOrderLineItems($id: ID!) {
@@ -16,6 +16,12 @@ const GET_ORDER_DETAILS_QUERY = `#graphql
       tags
       displayFinancialStatus
       displayFulfillmentStatus
+      fulfillments(first: 20) {
+        id
+        status
+        displayStatus
+        deliveredAt
+      }
       totalOutstandingSet {
         shopMoney { amount currencyCode }
         presentmentMoney { amount currencyCode }
@@ -216,6 +222,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       (orderTags.some((t) => t.toLowerCase() === "payment-pending") ||
         (totalOutstanding ? parseFloat(totalOutstanding.amount) > 0 : false));
 
+    const { isDelivered, isFulfilled } = getOrderFulfillmentState(orderData);
+
     return cors(
       Response.json({
         order: {
@@ -227,6 +235,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
           currencyCode: orderData.currencyCode,
           displayFinancialStatus: orderData.displayFinancialStatus,
           displayFulfillmentStatus: orderData.displayFulfillmentStatus,
+          isFulfilled,
+          isDelivered,
+          fulfillments: orderData.fulfillments ?? [],
           currentSubtotalPriceSet: orderData.currentSubtotalPriceSet ?? null,
           currentTotalPriceSet: orderData.currentTotalPriceSet ?? null,
           hasPaymentPending: Boolean(hasPaymentPending),

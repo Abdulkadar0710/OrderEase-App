@@ -99,7 +99,11 @@ export async function cancelOrder({ orderId, reason = "CUSTOMER" }) {
   if (!response.ok || result.userErrors?.length) {
     const message =
       result.userErrors?.[0]?.message || 'Could not process cancellation request.';
-    throw new Error(message);
+    const err = new Error(message);
+    if (result.reasonCode) {
+      err.reasonCode = result.reasonCode;
+    }
+    throw err;
   }
 
   return result;
@@ -544,4 +548,51 @@ export async function bulkUpdateOrder({ orderId, rows, rawCsv, source = 'checkou
  */
 export function getSampleCsvUrl() {
   return `${APP_URL}/api/order-edit/sample-csv`;
+}
+
+const INACTIVE_FULFILLMENT_STATUSES = new Set(['CANCELLED', 'ERROR', 'FAILURE']);
+const INACTIVE_FULFILLMENT_DISPLAY_STATUSES = new Set(['CANCELED', 'FAILURE']);
+const NON_FULFILLED_ORDER_STATUSES = new Set(['UNFULFILLED', 'ON_HOLD']);
+
+/**
+ * Determines whether an order object indicates it has already been fulfilled or delivered.
+ */
+export function getOrderFulfillmentStatusFlags(order) {
+  if (!order) {
+    return { isDelivered: false, isFulfilled: false };
+  }
+
+  const activeFulfillments = (Array.isArray(order.fulfillments) ? order.fulfillments : []).filter((f) => {
+    if (!f) return false;
+    const status = f.status ? String(f.status).toUpperCase() : '';
+    const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : '';
+    if (status && INACTIVE_FULFILLMENT_STATUSES.has(status)) return false;
+    if (displayStatus && INACTIVE_FULFILLMENT_DISPLAY_STATUSES.has(displayStatus)) return false;
+    return true;
+  });
+
+  const isDelivered = Boolean(
+    order.isDelivered ||
+      activeFulfillments.some((f) => {
+        const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : '';
+        return Boolean(f.deliveredAt) || displayStatus === 'DELIVERED';
+      }),
+  );
+
+  const fStatus = order.displayFulfillmentStatus
+    ? String(order.displayFulfillmentStatus).toUpperCase()
+    : '';
+  const fulfilledByOrderStatus = Boolean(
+    fStatus && !NON_FULFILLED_ORDER_STATUSES.has(fStatus),
+  );
+  const fulfilledByShipment = activeFulfillments.some((f) => {
+    const status = f.status ? String(f.status).toUpperCase() : '';
+    const displayStatus = f.displayStatus ? String(f.displayStatus).toUpperCase() : '';
+    return status === 'SUCCESS' || Boolean(displayStatus);
+  });
+
+  return {
+    isDelivered,
+    isFulfilled: Boolean(isDelivered || order.isFulfilled || fulfilledByOrderStatus || fulfilledByShipment),
+  };
 }
